@@ -167,8 +167,15 @@ export async function serve(bridge, input = process.stdin, output = process.stdo
     const task = bridge
       .handle(msg, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) reply(value);
+        if (controller.signal.aborted) return;
+        try {
+          reply(value);
+        } catch {
+          // A host that closed its pipe during shutdown must not reject the task
+          // chain: an unhandled rejection ends the whole stdio server.
+        }
       })
+      .catch(() => {})
       .finally(() => {
         pending.delete(msg?.id);
         tasks.delete(task);

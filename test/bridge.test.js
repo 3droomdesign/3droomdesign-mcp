@@ -145,3 +145,56 @@ test('discovery explains the quote/submit ID boundary while preserving site-prov
     }
   }
 });
+
+test('a rejecting request never surfaces as an unhandled rejection while the server keeps reading', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const input = new PassThrough();
+    const serving = serve(
+      {
+        handle: async () => {
+          throw new Error('upstream exploded');
+        },
+      },
+      input,
+      new PassThrough(),
+    );
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) + '\n');
+    // The read loop is still awaiting the next line, so nothing else would keep the
+    // rejected task chain handled.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(unhandled, []);
+    input.end();
+    await serving;
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('a reply that cannot be written leaves the server serving later requests', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const input = new PassThrough();
+    let written = 0;
+    const output = {
+      write: () => {
+        written += 1;
+        throw new Error('EPIPE');
+      },
+    };
+    const bridge = upstream(({ id }) => Response.json({ jsonrpc: '2.0', id, result: {} }));
+    const serving = serve(bridge, input, output);
+    for (const id of [1, 2]) input.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }) + '\n');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(written, 2);
+    assert.deepEqual(unhandled, []);
+    input.end();
+    await serving;
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
