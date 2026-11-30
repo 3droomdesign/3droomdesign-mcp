@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import manifest from '../package.json' with { type: 'json' };
 export const version = '2026-07-28';
 const legacy = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -133,54 +134,93 @@ export class Bridge {
     }
   }
 }
+const disconnectedOutput = new Set(['EPIPE', 'ECONNRESET', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END']);
+
 export async function serve(bridge, input = process.stdin, output = process.stdout) {
   const pending = new Map();
   const tasks = new Set();
-  const reply = (value) => {
-    if (value !== undefined) output.write(JSON.stringify(value) + '\n');
+  const reader = createInterface({ input, crlfDelay: Infinity });
+  const disconnected = Promise.withResolvers();
+  let stopped = false;
+  let outputError;
+  const stop = (error) => {
+    if (stopped) return;
+    stopped = true;
+    outputError = error;
+    for (const controller of pending.values()) controller.abort();
+    reader.close();
+    input.destroy();
+    disconnected.resolve();
   };
-  for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-    if (!line.trim()) continue;
-    let msg;
+  const onClose = () => stop();
+  output.on('error', stop);
+  output.on('close', onClose);
+
+  const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+  const reply = async (value) => {
+    if (stopped || value === undefined) return;
     try {
-      if (Buffer.byteLength(line) > 1048576) throw new Error();
-      msg = JSON.parse(line);
-    } catch {
-      reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON message.' } });
-      continue;
-    }
-    if (msg?.method === 'notifications/cancelled' && msg.id === undefined) {
-      if (msg.jsonrpc === '2.0') pending.get(msg.params?.requestId)?.abort();
-      continue;
-    }
-    if (tasks.size >= 32 || (msg?.id !== undefined && pending.has(msg.id))) {
-      if (msg?.id !== undefined)
-        reply({
-          jsonrpc: '2.0',
-          id: msg.id,
-          error: { code: -32600, message: 'Too many pending requests or duplicate request id.' },
+      await new Promise((resolve, reject) => {
+        output.write(JSON.stringify(value) + '\n', (error) => {
+          if (error) reject(error);
+          else resolve();
         });
-      continue;
-    }
-    const controller = new AbortController();
-    if (msg?.id !== undefined) pending.set(msg.id, controller);
-    const task = bridge
-      .handle(msg, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        try {
-          reply(value);
-        } catch {
-          // A host that closed its pipe during shutdown must not reject the task
-          // chain: an unhandled rejection ends the whole stdio server.
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        pending.delete(msg?.id);
-        tasks.delete(task);
       });
-    tasks.add(task);
+    } catch (error) {
+      stop(error);
+    }
+  };
+
+  try {
+    if (output.destroyed || output.writableEnded) {
+      stop();
+      return;
+    }
+    for await (const line of reader) {
+      if (stopped) break;
+      if (!line.trim()) continue;
+      let msg;
+      try {
+        if (Buffer.byteLength(line) > 1048576) throw new Error();
+        msg = JSON.parse(line);
+      } catch {
+        await reply(rpcError(null, -32700, 'Invalid JSON message.'));
+        continue;
+      }
+      const id = msg?.id;
+      if (msg?.method === 'notifications/cancelled' && id === undefined) {
+        if (msg.jsonrpc === '2.0') pending.get(msg.params?.requestId)?.abort();
+        continue;
+      }
+      if (tasks.size >= 32 || (id !== undefined && pending.has(id))) {
+        if (id !== undefined)
+          await reply(rpcError(id, -32600, 'Too many pending requests or duplicate request id.'));
+        continue;
+      }
+      const controller = new AbortController();
+      if (id !== undefined) pending.set(id, controller);
+      const task = Promise.resolve()
+        .then(() => bridge.handle(msg, controller.signal))
+        .catch(() => (id === undefined ? undefined : rpcError(id, -32603, 'Internal error.')))
+        .then((value) => {
+          if (!controller.signal.aborted) return reply(value);
+        })
+        .finally(() => {
+          pending.delete(id);
+          tasks.delete(task);
+        });
+      tasks.add(task);
+    }
+    await Promise.race([Promise.allSettled(tasks), disconnected.promise]);
+    if (outputError && !disconnectedOutput.has(outputError.code)) throw outputError;
+  } catch (error) {
+    stop();
+    throw error;
+  } finally {
+    reader.close();
+    // A failed write's callback runs before the stream emits its error event.
+    if (stopped) await nextTurn();
+    output.off('error', stop);
+    output.off('close', onClose);
   }
-  await Promise.allSettled(tasks);
 }

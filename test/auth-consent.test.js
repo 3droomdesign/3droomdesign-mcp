@@ -22,6 +22,49 @@ function testVault() {
   };
 }
 
+test('stdio can read a valid credential while lock acquisition is unavailable', async () => {
+  let saved = { access: 'valid', refresh: 'refresh', expires: Date.now() + 60000 };
+  const lockDenied = Object.assign(new Error('The lock directory cannot be removed'), { code: 'EPERM' });
+  let lockAttempts = 0;
+  const session = new Session(endpoint, {
+    read: async () => saved,
+    locked: async () => {
+      lockAttempts += 1;
+      throw lockDenied;
+    },
+  }, {
+    autoLogin: false,
+    fetcher: () => assert.fail('A restricted host must not attempt an unlocked refresh'),
+  });
+  assert.equal(await session.token(), 'valid');
+  assert.equal(lockAttempts, 0);
+  await assert.rejects(session.token('valid'), lockDenied);
+  saved = { ...saved, expires: 0 };
+  await assert.rejects(session.token(), lockDenied);
+  await assert.rejects(session.logout(), lockDenied);
+  assert.equal(lockAttempts, 3);
+  saved = null;
+  await assert.rejects(session.token(), { loginRequired: true, message: 'Sign in with 3dr login.' });
+  assert.equal(lockAttempts, 3);
+});
+
+test('a waiter uses a newly rotated credential after it takes the lock', async () => {
+  let saved = { access: 'old', refresh: 'old-refresh', expires: 0 };
+  let lockAttempts = 0;
+  const session = new Session(endpoint, {
+    read: async () => saved,
+    locked: async (task) => {
+      lockAttempts += 1;
+      saved = { access: 'new', refresh: 'new-refresh', expires: Date.now() + 60000 };
+      return task();
+    },
+  }, {
+    fetcher: () => assert.fail('A rotated credential should not be refreshed again'),
+  });
+  assert.equal(await session.token('old'), 'new');
+  assert.equal(lockAttempts, 1);
+});
+
 test('logout without a credential prevents background consent on a new host', async () => {
   const vault = testVault();
   const options = {

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import lockfile from 'proper-lockfile';
 import { withFsLock } from '../src/fslock.js';
 
 const eperm = () => Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
@@ -29,7 +30,7 @@ test('a lock that cannot be released still returns the task result', async (t) =
   assert.equal(attempts.length, 1);
 });
 
-test('a lock that cannot be taken runs the task without waiting for the retry budget', async (t) => {
+test('a lock permission error stops before running the protected task', async (t) => {
   const path = await directory(t);
   const attempts = [];
   const lock = {
@@ -38,7 +39,10 @@ test('a lock that cannot be taken runs the task without waiting for the retry bu
       throw eperm();
     },
   };
-  assert.equal(await withFsLock(path, { retries: 650 }, async () => 'ran', lock), 'ran');
+  await assert.rejects(
+    withFsLock(path, { retries: 650 }, () => assert.fail('Task entered without a lock'), lock),
+    { code: 'EPERM' },
+  );
   assert.deepEqual(attempts, [{ retries: 0 }]);
 });
 
@@ -78,12 +82,10 @@ test('a genuine holder is waited for when this directory can release a lock', as
   assert.equal(releases, 1);
 });
 
-test('a holder is not waited for when this directory cannot release a lock', async (t) => {
+test('a failed removal probe never allows the task to bypass the lock', async (t) => {
   const path = await directory(t);
-  // Occupy the probe path so removal itself fails, which is what a read-only or
-  // deletion-denying filesystem looks like from here.
-  await mkdir(path, { recursive: true });
-  await writeFile(join(path, '.delete-probe'), 'occupied');
+  const lockfilePath = join(path, 'local.lock');
+  await writeFile(lockfilePath + '.delete-probe', 'occupied');
   const attempts = [];
   const lock = {
     lock: async (_path, options) => {
@@ -91,6 +93,47 @@ test('a holder is not waited for when this directory cannot release a lock', asy
       throw elocked();
     },
   };
-  assert.equal(await withFsLock(path, { retries: 650 }, async () => 'ran', lock), 'ran');
+  await assert.rejects(
+    withFsLock(path, { lockfilePath, retries: 650 }, () => assert.fail('Task entered without a lock'), lock),
+    { code: 'ENOTDIR' },
+  );
   assert.equal(attempts.length, 1);
+});
+
+test('concurrent waiters all respect a real, held filesystem lock', { timeout: 5000 }, async (t) => {
+  const path = await directory(t);
+  const options = {
+    lockfilePath: join(path, 'local.lock'),
+    retries: { retries: 100, factor: 1, minTimeout: 10 },
+  };
+  const acquired = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let holding = false;
+  const holder = withFsLock(path, options, async () => {
+    holding = true;
+    acquired.resolve();
+    await release.promise;
+    holding = false;
+  });
+  await acquired.promise;
+  const count = 4;
+  const waiting = Promise.withResolvers();
+  let attempts = 0;
+  const lock = {
+    lock: (directory, opts) => {
+      if (opts.retries && ++attempts === count) waiting.resolve();
+      return lockfile.lock(directory, opts);
+    },
+  };
+  const waiters = Array.from({ length: count }, () =>
+    withFsLock(path, options, () => assert.equal(holding, false, 'Task entered before lock release'), lock),
+  );
+  try {
+    await Promise.race([waiting.promise, Promise.race(waiters)]);
+    assert.equal(attempts, count);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([holder, ...waiters]);
+  }
+  await Promise.all([holder, ...waiters]);
 });

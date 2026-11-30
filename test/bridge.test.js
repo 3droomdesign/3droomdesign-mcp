@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Bridge, serve, version } from '../src/bridge.js';
 
 const list = { jsonrpc: '2.0', id: 'host-id', method: 'tools/list' };
@@ -146,55 +150,70 @@ test('discovery explains the quote/submit ID boundary while preserving site-prov
   }
 });
 
-test('a rejecting request never surfaces as an unhandled rejection while the server keeps reading', async () => {
-  const unhandled = [];
-  const onUnhandled = (reason) => unhandled.push(reason);
-  process.on('unhandledRejection', onUnhandled);
-  try {
-    const input = new PassThrough();
-    const serving = serve(
-      {
-        handle: async () => {
-          throw new Error('upstream exploded');
-        },
-      },
-      input,
-      new PassThrough(),
-    );
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) + '\n');
-    // The read loop is still awaiting the next line, so nothing else would keep the
-    // rejected task chain handled.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.deepEqual(unhandled, []);
-    input.end();
-    await serving;
-  } finally {
-    process.off('unhandledRejection', onUnhandled);
-  }
+const ping = (id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }) + '\n';
+
+test('handler failures return a correlated internal error and later requests still work', async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8').on('data', (chunk) => { text += chunk; });
+  const serving = serve({
+    handle({ id }) {
+      if (id === 1) throw new Error('Synchronous handler failure');
+      if (id === 2) return Promise.reject(new Error('Asynchronous handler failure'));
+      return { jsonrpc: '2.0', id, result: {} };
+    },
+  }, input, output);
+  input.end([1, 2, 3].map(ping).join(''));
+  await serving;
+  const replies = text.trim().split('\n').map(JSON.parse).sort((a, b) => a.id - b.id);
+  const error = { code: -32603, message: 'Internal error.' };
+  assert.deepEqual(replies, [
+    { jsonrpc: '2.0', id: 1, error },
+    { jsonrpc: '2.0', id: 2, error },
+    { jsonrpc: '2.0', id: 3, result: {} },
+  ]);
 });
 
-test('a reply that cannot be written leaves the server serving later requests', async () => {
-  const unhandled = [];
-  const onUnhandled = (reason) => unhandled.push(reason);
-  process.on('unhandledRejection', onUnhandled);
-  try {
-    const input = new PassThrough();
-    let written = 0;
-    const output = {
-      write: () => {
-        written += 1;
-        throw new Error('EPIPE');
-      },
-    };
-    const bridge = upstream(({ id }) => Response.json({ jsonrpc: '2.0', id, result: {} }));
-    const serving = serve(bridge, input, output);
-    for (const id of [1, 2]) input.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }) + '\n');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(written, 2);
-    assert.deepEqual(unhandled, []);
-    input.end();
-    await serving;
-  } finally {
-    process.off('unhandledRejection', onUnhandled);
-  }
+test('an asynchronous output error aborts pending stdio requests', { timeout: 5000 }, async () => {
+  const input = new PassThrough();
+  const output = new Writable({
+    write(_chunk, _encoding, done) {
+      setImmediate(done, Object.assign(new Error('Pipe closed'), { code: 'EPIPE' }));
+    },
+  });
+  const started = Promise.withResolvers();
+  const bridge = upstream((_request, signal) => {
+    started.resolve(signal);
+    return new Promise((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+    );
+  });
+  const serving = serve(bridge, input, output);
+  input.write(JSON.stringify(list) + '\n');
+  const signal = await started.promise;
+  input.write('malformed request\n');
+  await serving;
+  assert.equal(signal.aborted, true);
+  assert.equal(input.destroyed, true);
+});
+
+test('the real stdio process exits cleanly when its output pipe closes', { timeout: 5000 }, async (t) => {
+  const cli = fileURLToPath(new URL('../bin/3dr.js', import.meta.url));
+  const child = spawn(process.execPath, [cli, 'serve'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { child.kill(); });
+  const exited = once(child, 'close');
+  const lines = createInterface({ input: child.stdout });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  const ready = once(lines, 'line');
+  child.stdin.write(ping(1));
+  const [firstReply] = await ready;
+  assert.deepEqual(JSON.parse(firstReply), { jsonrpc: '2.0', id: 1, result: {} });
+  const closed = once(child.stdout, 'close');
+  child.stdout.destroy();
+  await closed;
+  child.stdin.write(ping(2));
+  assert.deepEqual(await exited, [0, null]);
+  assert.equal(stderr, '');
 });

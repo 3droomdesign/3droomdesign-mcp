@@ -1,77 +1,48 @@
-import { mkdir, rmdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, realpath, rmdir } from 'node:fs/promises';
 import lockfile from 'proper-lockfile';
 
-// proper-lockfile takes a lock by creating a "<path>.lock" directory and releases it
-// by removing that directory again. Some sandboxes and managed runners deny file
-// deletion outright, so releasing a lock throws EPERM and taking over a stale lock
-// throws too. Detect that specific condition and run the task without a cross-process
-// lock instead of failing every credential operation.
-const deleteDenied = new Set(['EPERM', 'EPROTO', 'EACCES', 'ENOTEMPTY', 'EBUSY', 'EISDIR']);
+const deleteDenied = new Set(['EPERM', 'EACCES', 'EROFS']);
 
-function looksLikeDeleteDenied(error) {
-  const code = error?.code ?? error?.cause?.code;
-  if (deleteDenied.has(code)) return true;
-  return /denied delete|operation not permitted/i.test(String(error?.message ?? ''));
+function isDeleteDenied(error) {
+  return deleteDenied.has(error?.code ?? error?.cause?.code) || /denied delete/i.test(error?.message ?? '');
 }
 
-// Deletion support is a property of the filesystem, not the process.
-const deletionSupport = new Map();
-
-// A lock that cannot be released must not burn the caller's patience: proper-lockfile
-// treats a recent leftover lock as held and would wait out its full retry budget
-// (minutes) before giving up. Check once per directory whether deletion works.
-async function canDelete(directory) {
-  const known = deletionSupport.get(directory);
-  if (known !== undefined) return known;
-  // Reuse one fixed name so a directory that cannot be removed never accumulates.
-  const probe = join(directory, '.delete-probe');
-  let supported = true;
+async function checkLockRemoval(directory, { lockfilePath }) {
+  const path = lockfilePath ?? (await realpath(directory)) + '.lock';
+  // Probe beside the real lock. A fixed name avoids accumulating directories on hosts that deny removal.
+  const probe = path + '.delete-probe';
   try {
-    await mkdir(probe);
+    await mkdir(probe, { mode: 0o700 });
   } catch (error) {
-    supported = error?.code === 'EEXIST';
+    if (error.code !== 'EEXIST') throw error;
   }
-  if (supported) {
-    try {
-      await rmdir(probe);
-    } catch {
-      supported = false;
-    }
+  try {
+    await rmdir(probe);
+  } catch (error) {
+    // Another waiter can remove the probe between our mkdir and rmdir.
+    if (error.code !== 'ENOENT') throw error;
   }
-  deletionSupport.set(directory, supported);
-  return supported;
 }
 
 export async function withFsLock(directory, options, task, lock = lockfile) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   let unlock;
   try {
-    // Ask once without waiting: a lock that cannot be released must not spend the
-    // caller's patience, and a ten-minute device authorization is a legitimate wait.
     unlock = await lock.lock(directory, { ...options, retries: 0 });
   } catch (error) {
-    if (looksLikeDeleteDenied(error)) return task();
-    if (error?.code !== 'ELOCKED') throw error;
-    // Another host may genuinely hold the lock, but only wait for it when this
-    // directory can release a lock again.
-    if (!(await canDelete(directory))) return task();
-    try {
-      unlock = await lock.lock(directory, options);
-    } catch (retryError) {
-      if (looksLikeDeleteDenied(retryError)) return task();
-      throw retryError;
-    }
+    if (error.code !== 'ELOCKED' || !options.retries) throw error;
+    // A restricted host can leave a lock behind. Check removal before spending the retry budget.
+    await checkLockRemoval(directory, options);
+    unlock = await lock.lock(directory, options);
   }
-  let result;
   try {
-    result = await task();
+    return await task();
   } finally {
     try {
       await unlock();
     } catch (error) {
-      if (!looksLikeDeleteDenied(error)) throw error;
+      // The task already ran while holding the lock. A stale lock can be removed by an unrestricted host.
+      if (!isDeleteDenied(error)) throw error;
     }
   }
-  return result;
 }

@@ -406,21 +406,29 @@ export class Session {
     });
   }
   async token(rejected) {
+    const usable = (saved) => saved?.expires > Date.now() + 30000 && saved.access !== rejected;
+    const loginRequired = () => {
+      const error = new Error(
+        this.language === 'zh-CN'
+          ? `请先运行 ${this.loginCommand}。`
+          : `Sign in with ${this.loginCommand}.`,
+      );
+      error.loginRequired = true;
+      return error;
+    };
+    // Hosts that cannot release a lock can still read an existing valid credential.
+    const saved = await this.vault.read();
+    if (usable(saved)) return saved.access;
+    if (!saved && (!this.autoLogin || rejected)) throw loginRequired();
     return this.vault.locked(async () => {
-      const saved = await this.vault.read();
-      if (!saved) {
+      const current = await this.vault.read();
+      if (usable(current)) return current.access;
+      if (!current) {
         if (this.autoLogin && !rejected && !(await this.vault.autoLoginBlocked?.())) return this.login();
-        const error = new Error(
-          this.language === 'zh-CN'
-            ? `请先运行 ${this.loginCommand}。`
-            : `Sign in with ${this.loginCommand}.`,
-        );
-        error.loginRequired = true;
-        throw error;
+        throw loginRequired();
       }
-      if (saved.expires > Date.now() + 30000 && saved.access !== rejected) return saved.access;
       try {
-        return await this.exchange({ grant_type: 'refresh_token', refresh_token: saved.refresh });
+        return await this.exchange({ grant_type: 'refresh_token', refresh_token: current.refresh });
       } catch (error) {
         if (error.invalidGrant) await this.vault.clear();
         throw error;
