@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import lockfile from 'proper-lockfile';
+import { withFsLock } from './fslock.js';
 import semver from 'semver';
 
 const repo = '3droomdesign/3droomdesign-mcp';
@@ -34,15 +34,7 @@ export async function latestRelease(signal = AbortSignal.timeout(10000), request
 }
 
 async function withUpdateLock(preferences, action) {
-  await mkdir(preferences, { recursive: true, mode: 0o700 });
-  const unlock = await lockfile.lock(preferences, {
-    lockfilePath: join(preferences, 'cli-update.lock'),
-  });
-  try {
-    return await action();
-  } finally {
-    await unlock();
-  }
+  return withFsLock(preferences, { lockfilePath: join(preferences, 'cli-update.lock') }, action);
 }
 
 export async function installFromGitHub(directory, revision, run = promisify(execFile)) {
