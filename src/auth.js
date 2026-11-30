@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { access, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import lockfile from 'proper-lockfile';
+import { withFsLock } from './fslock.js';
 import { deviceLogin } from './device-auth.js';
 
 // The registered OAuth identifier also applies to grants created by earlier CLI versions.
@@ -116,17 +116,15 @@ export function deviceVault(endpoint, profile) {
     },
     async locked(task) {
       // Serialize rotating refreshes across all hosts using the same OS credential.
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const unlock = await lockfile.lock(directory, {
-        stale: 30000,
-        // Another host may be waiting for a ten-minute device authorization.
-        retries: { retries: 650, factor: 1, minTimeout: 1000, maxTimeout: 1000 },
-      });
-      try {
-        return await task();
-      } finally {
-        await unlock();
-      }
+      return withFsLock(
+        directory,
+        {
+          stale: 30000,
+          // Another host may be waiting for a ten-minute device authorization.
+          retries: { retries: 650, factor: 1, minTimeout: 1000, maxTimeout: 1000 },
+        },
+        task,
+      );
     },
   };
 }
@@ -408,21 +406,29 @@ export class Session {
     });
   }
   async token(rejected) {
+    const usable = (saved) => saved?.expires > Date.now() + 30000 && saved.access !== rejected;
+    const loginRequired = () => {
+      const error = new Error(
+        this.language === 'zh-CN'
+          ? `请先运行 ${this.loginCommand}。`
+          : `Sign in with ${this.loginCommand}.`,
+      );
+      error.loginRequired = true;
+      return error;
+    };
+    // Hosts that cannot release a lock can still read an existing valid credential.
+    const saved = await this.vault.read();
+    if (usable(saved)) return saved.access;
+    if (!saved && (!this.autoLogin || rejected)) throw loginRequired();
     return this.vault.locked(async () => {
-      const saved = await this.vault.read();
-      if (!saved) {
+      const current = await this.vault.read();
+      if (usable(current)) return current.access;
+      if (!current) {
         if (this.autoLogin && !rejected && !(await this.vault.autoLoginBlocked?.())) return this.login();
-        const error = new Error(
-          this.language === 'zh-CN'
-            ? `请先运行 ${this.loginCommand}。`
-            : `Sign in with ${this.loginCommand}.`,
-        );
-        error.loginRequired = true;
-        throw error;
+        throw loginRequired();
       }
-      if (saved.expires > Date.now() + 30000 && saved.access !== rejected) return saved.access;
       try {
-        return await this.exchange({ grant_type: 'refresh_token', refresh_token: saved.refresh });
+        return await this.exchange({ grant_type: 'refresh_token', refresh_token: current.refresh });
       } catch (error) {
         if (error.invalidGrant) await this.vault.clear();
         throw error;

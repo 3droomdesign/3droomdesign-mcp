@@ -151,7 +151,10 @@ async function main() {
   const session = new Session(endpoint, vault, {
     language,
     loginCommand: cli + ' login',
-    autoLogin: command === 'serve',
+    // A stdio host never shows the server's stderr, so a device prompt started here
+    // reaches nobody while the request stays open for the full authorization window.
+    // The host asks the user to run the login command instead.
+    autoLogin: false,
     manual: values['no-browser'] || !hasLocalBrowser() || (command === 'login' && !interactive),
     loginMode: values.device ? 'device' : values.loopback ? 'loopback' : 'auto',
   });

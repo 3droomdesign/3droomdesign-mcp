@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { link, open, stat, unlink } from 'node:fs/promises';
+import { copyFile, constants, link, open, stat, unlink } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -161,7 +161,15 @@ export async function downloadFile(bridge, ref, destination) {
     } finally {
       await output.close();
     }
-    await link(temp, destination);
+    // An existing destination is never replaced. Some filesystems (exFAT volume,
+    // SMB share) cannot create hard links at all, so fall back to an exclusive copy
+    // that fails with EEXIST instead of overwriting.
+    try {
+      await link(temp, destination);
+    } catch (error) {
+      if (!['EPERM', 'EXDEV', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
+      await copyFile(temp, destination, constants.COPYFILE_EXCL);
+    }
     return { path: destination, size: file.size, sha256 };
   } finally {
     await unlink(temp).catch(() => {});

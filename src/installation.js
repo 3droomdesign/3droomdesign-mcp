@@ -3,7 +3,7 @@ import { link, lstat, mkdir, readFile, realpath, rename, unlink, writeFile } fro
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import lockfile from 'proper-lockfile';
+import { withFsLock } from './fslock.js';
 
 const skill = '3dr-media-design';
 const source = new URL('../skills/3dr-media-design/SKILL.md', import.meta.url);
@@ -131,32 +131,32 @@ export async function installSkills(ids, language, paths) {
   const text = copy[language];
   const body = await readFile(source, 'utf8');
   const content = body + '\n<!-- 3dr-media-mcp:' + digest(body) + ' -->\n';
-  await mkdir(paths.preferences, { recursive: true, mode: 0o700 });
-  const unlock = await lockfile.lock(paths.preferences, { retries: { retries: 8, minTimeout: 75 } });
-  try {
-    const entries = [];
-    for (const id of ids) {
-      const path = join(paths[id], skill, 'SKILL.md');
-      entries.push({ id, path, action: await plan(path, content, text) });
-    }
-    const installedFolders = new Set();
-    for (const entry of entries) {
-      if (entry.action === 'current') continue;
-      await mkdir(dirname(entry.path), { recursive: true, mode: 0o700 });
-      const folder = await realpath(dirname(entry.path));
-      // Multiple hosts can symlink their skills directories to the same location.
-      if (installedFolders.has(folder)) {
-        entry.action = 'current';
-        continue;
+  return withFsLock(
+    paths.preferences,
+    { retries: { retries: 8, minTimeout: 75 } },
+    async () => {
+      const entries = [];
+      for (const id of ids) {
+        const path = join(paths[id], skill, 'SKILL.md');
+        entries.push({ id, path, action: await plan(path, content, text) });
       }
-      await atomicWrite(entry.path, content, entry.action === 'new');
-      installedFolders.add(folder);
-    }
-    await atomicWrite(join(paths.preferences, 'language'), language + '\n');
-    return entries;
-  } finally {
-    await unlock();
-  }
+      const installedFolders = new Set();
+      for (const entry of entries) {
+        if (entry.action === 'current') continue;
+        await mkdir(dirname(entry.path), { recursive: true, mode: 0o700 });
+        const folder = await realpath(dirname(entry.path));
+        // Multiple hosts can symlink their skills directories to the same location.
+        if (installedFolders.has(folder)) {
+          entry.action = 'current';
+          continue;
+        }
+        await atomicWrite(entry.path, content, entry.action === 'new');
+        installedFolders.add(folder);
+      }
+      await atomicWrite(join(paths.preferences, 'language'), language + '\n');
+      return entries;
+    },
+  );
 }
 
 export async function setup({
