@@ -66,6 +66,12 @@ Use `3dr call TOOL --json -` to read an argument object from stdin. Successful d
 
 `3dr login` uses a device code when the website supports it. The CLI polls for the user’s decision from the computer running the agent. Interactive desktop terminals also open the verification page. Use `3dr login --device --no-browser` to print the link and code without opening a browser. If the code expires, start login again. For a local browser callback, use `3dr login --loopback` (authorization code with PKCE). Sites without device-code support automatically use this older flow and require the browser to run on the same computer as 3dr, including with `--no-browser`. Tokens are saved in the operating system's credential store (macOS Keychain, Windows Credential Manager or an unlocked Linux Secret Service). On a remote Linux host, the agent’s own login session must have access to that credential store. Use `status` to check live access and `logout` to revoke it. A website revocation applies to subsequent requests. Declining consent or running `logout` stops background authorization prompts for that site and profile. To reconnect, run the login command shown for that profile. Each site and profile has its own credential. Requests go to the website’s MCP endpoint. Uploads send the selected file to a single-use signed destination.
 
+## Glama MCP directory
+
+[![3dr MCP server](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp/badges/score.svg)](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp)
+
+View the [3D Room Design MCP listing on Glama](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp) to browse the server's tools, check its quality score, or test the server online with [MCP Inspector](https://glama.ai/mcp/inspector).
+
 ## Distribution
 
 The executable and bundled Agent Skill are licensed for use with your 3D Room Design account. See [LICENSE](LICENSE).
