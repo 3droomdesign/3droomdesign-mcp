@@ -1,4 +1,6 @@
 # 3D Room Design MCP
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-3droomdesign-3droomdesign-mcp-760485d6/badge.svg)](https://www.tensorblock.co/mcp/servers/github-3droomdesign-3droomdesign-mcp-760485d6)
+
 
 [English](./README.md) | **简体中文**
 
