@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "ai.3droomdesign/3droomdesign-mcp",
+  "title": "3D Room Design",
+  "description": "Interior design, virtual staging, 3D tours, videos & DXF/DWG CAD with free upfront credit quotes.",
+  "version": "0.3.9",
+  "websiteUrl": "https://3droomdesign.ai/mcp",
+  "repository": {
+    "url": "https://github.com/3droomdesign/3droomdesign-mcp",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://3droomdesign.ai/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://3droomdesign.ai/mcp"
+    }
+  ]
+}
