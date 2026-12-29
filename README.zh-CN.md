@@ -1,8 +1,37 @@
-# 3D Room Design MCP
+# 3D Room Design MCP（`3dr`）
 
 [English](./README.md) | **简体中文**
 
-让你的 AI 助手用你的 3D Room Design 账户为房间照片尝试不同风格、渲染建筑草图、预览户型或制作设计视频。`3dr` 提供两种接入方式：能操作本机终端的助手可以使用随附的技能（Agent Skill），支持标准输入输出（stdio）的 MCP 客户端可以启动本地 MCP 服务。
+[![Official MCP Registry](https://img.shields.io/badge/MCP%20Registry-ai.3droomdesign%2F3droomdesign--mcp-1f6feb)](https://registry.modelcontextprotocol.io/v0/servers?search=3droomdesign)
+[![3dr MCP server](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp/badges/score.svg)](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp)
+[![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](https://nodejs.org)
+
+让你的 AI 助手（Claude Code、Cursor、Codex、OpenCode 或任意 MCP 客户端）直接把房间照片和 2D 户型图转化为多风格室内设计、交互式 3D 房屋漫游、前后对比视频、建筑渲染图以及可编辑的 DXF/DWG CAD 图纸。`3dr` 提供两种接入方式：能操作本机终端的助手可以使用随附的技能（Agent Skill），支持标准输入输出（stdio）的 MCP 客户端可以启动本地 MCP 服务。
+
+专为**可控成本的 Agent 工作流**设计：正式生成前可先调用免费的 `quote_tool` 预览最高积分消耗，通过 OAuth 2.1 设备码（`3dr login`）授权设备，并可随时在浏览器中调整工具范围、消费上限或撤销授权。
+
+> **首次使用奖励**：连接你的 AI 助手并成功完成首次 MCP 工具调用后，账户将自动获赠 **5 积分**（每个账户限领一次，可与登录欢迎积分叠加）。[在 3DRoomDesign.ai 查看完整 MCP 能力 →](https://3droomdesign.ai/zh-CN/mcp?utm_source=github&utm_medium=readme&utm_campaign=202701_mcp_eco)
+
+## AI 助手可以帮你完成什么
+
+| 能力 | MCP 工具 | 输出成果 |
+| --- | --- | --- |
+| 多风格室内设计与虚拟软装 | `run_design_preset` | 单次最多生成 4 套不同风格方案，或精装 3D 户型等轴图（`floor-plan-3d`） |
+| 户型图转 CAD | `convert_plan_to_cad` | 将 PNG/JPG 户型图转换为可编辑的 `.dxf` 或 `.dwg` 图纸 |
+| 交互式 3D 房屋漫游 | `create_house_tour` | 根据 1–8 张空间照片生成可自由切换视角的 3D 漫游场景 |
+| 设计与前后对比视频 | `generate_design_video` | 生成镜头运镜、风格过渡或 `before_after` 前后对比视频 |
+| 建筑渲染与局部重绘 | `render_architecture` | 根据草图或模型图生成写实效果图，支持光影预设与区域局部修改 |
+| 户型概念图生成 | `generate_floor_plan_image` | 根据文字需求生成 2D 或风格化概念户型图 |
+| 免费费用预估 | `quote_tool` | 在任何计费生成前免费预估最高积分消耗 |
+
+## 连接后可直接复制试用的 3 个工作流
+
+1. **客厅 4 套风格盲测 + 前后对比视频**
+   > 上传 `./living-room.jpg`，先免费给我报价，然后生成 4 套风格方案（日式侘寂、暖调极简、中古现代、海滨自然）。等我选出最满意的一套后，再合成一段前后对比视频。
+2. **户型图一键转 AutoCAD DXF + 精装 3D 俯视图**
+   > 上传 `./floorplan.png`，先报价，再帮我转成可编辑的 DXF CAD 文件，同时生成一张带家具的 3D 等轴俯视图。
+3. **空房批量虚拟软装 + 3D 房屋漫游**
+   > 上传 `./listing-photos/` 里的空房照片，先报价按现代北欧风批量软装，并基于这些房间创建一个交互式 3D 房屋漫游。
 
 ## 让 AI 助手安装
 
@@ -10,7 +39,7 @@
 
 > 请按 https://github.com/3droomdesign/3droomdesign-mcp/blob/main/README.zh-CN.md 的简体中文步骤为当前助手安装并配置 3dr，需要授权时把网址和设备码发给我确认，最后列出可用的设计工具。
 
-助手可以完成安装、选择客户端并检查连接。首次连接时，你在浏览器里选择允许使用的工具和积分限额。你可以随时在网站的「账户 → MCP 连接」中撤销授权。
+助手可以完成安装、选择客户端并检查连接。首次连接时，你在浏览器里选择允许使用的工具和积分限额。你可以随时在 [3DRoomDesign.ai](https://3droomdesign.ai/zh-CN/mcp?utm_source=github&utm_medium=readme&utm_campaign=202701_mcp_eco) 的「账户 → MCP 连接」中撤销授权。
 
 ### 给 Agent 的安装步骤
 
@@ -69,6 +98,12 @@ npm install --global git+https://github.com/3droomdesign/3droomdesign-mcp.git
 网站支持设备码时，`3dr login` 默认使用设备码，运行 Agent 的电脑会自动查询授权结果。在本机交互式桌面终端中会同时打开验证页面。使用 `3dr login --device --no-browser` 可以只显示网址和设备码。设备码过期后可重新运行登录命令。需要本机回调时，使用 `3dr login --loopback`，通过 PKCE 授权码登录。旧站点会自动使用本机回调，此时即使加上 `--no-browser`，浏览器也需要与 3dr 在同一台电脑上。令牌保存在操作系统的凭据库中：macOS 钥匙串、Windows 凭据管理器或 Linux 上已解锁的 Secret Service。通过远程 Linux 主机使用时，应让运行 Agent 的会话能够访问该凭据库。
 
 使用 `3dr status` 检查当前连接，使用 `3dr logout` 撤销授权。在网站上撤销授权，会对之后的请求生效。拒绝授权或运行 `3dr logout` 后，此站点和配置将停止在后台提示授权。如需重新连接，请运行该配置对应的登录命令。每个站点和配置使用独立凭据。工具请求发送至站点的 MCP 端点，上传操作只将选中的文件发送至一次性签名地址。
+
+## Glama MCP 目录
+
+[![3dr MCP server](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp/badges/score.svg)](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp)
+
+访问 [Glama 上的 3D Room Design MCP 页面](https://glama.ai/mcp/servers/3droomdesign/3droomdesign-mcp) 浏览工具列表、查看质量评分，或通过 [MCP Inspector](https://glama.ai/mcp/inspector) 在线测试服务。
 
 ## 许可
 
